@@ -1,22 +1,20 @@
-# Blueprint de Render para la API (ver DEPLOY.md).
+# Blueprint de Render para la API en Go (ver DEPLOY.md).
 # Las variables marcadas con sync: false se piden al crear el servicio desde el panel.
-# Render inyecta PORT: no definirlo aquí. El plan free duerme el servicio tras inactividad.
+# Render inyecta PORT: no definirlo aquí.
 
 services:
   - type: web
-    runtime: node
+    runtime: docker
     name: copernico-api
     region: oregon
     plan: free
-    buildCommand: corepack enable && pnpm install --frozen-lockfile && pnpm run build && pnpm prune --prod
-    startCommand: pnpm start
+    dockerContext: ./api
+    dockerfilePath: ./api/Dockerfile
     healthCheckPath: /api/health/ready
     envVars:
-      - key: NODE_VERSION
-        value: "24"
       - key: NODE_ENV
         value: production
-      # Vercel reescribe /api hacia Render (dos saltos de proxy): ver TRUST_PROXY en .env.example.
+      # Vercel reescribe /api hacia Render (dos saltos de proxy).
       - key: TRUST_PROXY
         value: "2"
       - key: JWT_SECRET
@@ -26,8 +24,8 @@ services:
       # Orígenes del cliente en Vercel, p. ej. https://copernico.vercel.app (sin barra final).
       - key: FRONTEND_URL
         sync: false
-      # Cadena de conexión de MongoDB Atlas (usuario dedicado, base copernico).
-      - key: MONGODB_URI
+      # Cadena de conexión de PostgreSQL (p. ej. Render Postgres, Neon o Supabase Postgres).
+      - key: DATABASE_URL
         sync: false
       - key: SUPABASE_URL
         sync: false

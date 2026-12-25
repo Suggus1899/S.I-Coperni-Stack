@@ -1,73 +1,62 @@
-# Entorno de desarrollo completo: MongoDB (replica set), API y cliente.
+# Entorno local completo: PostgreSQL, API Go y cliente Vue 3.
 # Uso: docker compose up --build
 #   Cliente: http://localhost:5173 (Vite reenvía /api a la API)
 #   API:     http://localhost:4002/api/health
-# Fuera de Docker, la API necesita su propio replica set local (ver README).
-
-x-api-build: &api-build
-  build:
-    context: .
-    dockerfile: Dockerfile.dev
-  networks:
-    - copernico-network
 
 services:
   db:
-    image: mongo:8
+    image: postgres:17-alpine
     container_name: copernico-db
-    command: ["--replSet", "rs0", "--bind_ip_all"]
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-copernico_dev}
+      - POSTGRES_DB=copernico
     ports:
-      - "27017:27017"
+      - "5432:5432"
     volumes:
-      - mongodb_data:/data/db
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d copernico"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
     networks:
       - copernico-network
     restart: unless-stopped
 
-  # Inicializa el replica set una sola vez; la API espera a que termine.
-  db-init:
-    <<: *api-build
-    container_name: copernico-db-init
-    command: ["pnpm", "run", "db:init"]
-    environment:
-      - MONGODB_URI=mongodb://db:27017/?directConnection=true
-      - RS_MEMBER_HOST=db:27017
-    depends_on:
-      - db
-    restart: "no"
-
   api:
-    <<: *api-build
+    build:
+      context: ./api
     container_name: copernico-api
     ports:
       - "4002:4002"
-    volumes:
-      - .:/app
-      - /app/node_modules
     environment:
       - NODE_ENV=development
       - PORT=4002
-      - MONGODB_URI=mongodb://db:27017/copernico?replicaSet=rs0
+      - DATABASE_URL=postgres://postgres:${POSTGRES_PASSWORD:-copernico_dev}@db:5432/copernico?sslmode=disable
       - JWT_SECRET=${JWT_SECRET:-dev-only-insecure-secret-change-me-0123456789}
+      - JWT_EXPIRES_IN=${JWT_EXPIRES_IN:-12h}
       - FRONTEND_URL=http://localhost:5173
+      - TRUST_PROXY=0
       - SUPABASE_URL=${SUPABASE_URL:-}
       - SUPABASE_SERVICE_ROLE_KEY=${SUPABASE_SERVICE_ROLE_KEY:-}
       - SUPABASE_STORAGE_BUCKET=${SUPABASE_STORAGE_BUCKET:-copernico-private}
-      - CHOKIDAR_USEPOLLING=true
     depends_on:
-      db-init:
-        condition: service_completed_successfully
+      db:
+        condition: service_healthy
+    networks:
+      - copernico-network
     restart: unless-stopped
 
-  client:
+  web:
     build:
-      context: ./client
+      context: ./web
       dockerfile: Dockerfile.dev
-    container_name: copernico-client
+    container_name: copernico-web
     ports:
       - "5173:5173"
     volumes:
-      - ./client:/app
+      - ./web:/app
       - /app/node_modules
     environment:
       - API_PROXY_TARGET=http://api:4002
@@ -79,7 +68,7 @@ services:
     restart: unless-stopped
 
 volumes:
-  mongodb_data:
+  postgres_data:
     driver: local
 
 networks:

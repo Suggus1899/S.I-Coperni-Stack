@@ -4,6 +4,8 @@ dist
 dist-ssr
 coverage
 *.tsbuildinfo
+api/bin/
+*.exe
 
 # Entornos y secretos: solo se versionan las plantillas *.example
 .env
@@ -21,14 +23,12 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 
-# Archivos subidos en desarrollo (almacenamiento local)
-uploads/
-
-# Artefactos antiguos (SQLite, npm, timestamps de Vite). El proyecto usa solo pnpm.
+# Artefactos antiguos
 *.sqlite3
 *.sqlite
 package-lock.json
 *.timestamp-*.mjs
+uploads/
 
 # Editores
 .vscode/*
@@ -45,6 +45,7 @@ package-lock.json
 .agent/
 .agents/
 .kiro/
+.delta/
 graphify-out/
 .superpowers/
 .codebase-memory/

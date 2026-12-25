@@ -9,50 +9,69 @@ permissions:
 
 jobs:
   api:
-    name: API (tests)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      # Los tests levantan MongoDB en memoria (replica set) y descargan el binario en la primera ejecución.
-      - run: pnpm run typecheck
-      - run: pnpm run build
-      - run: pnpm test
-      - run: pnpm run test:compiled
-
-  api-image:
-    name: API (imagen de producción)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - run: docker compose config --quiet
-      - run: docker build --tag copernico-api:ci .
-      - name: Importar la API compilada sin dependencias de desarrollo
-        run: >-
-          docker run --rm -e NODE_ENV=test --entrypoint node copernico-api:ci
-          -e "import('./dist/src/app.js').then(() => console.log('API compilada disponible'))"
-
-  client:
-    name: Cliente (build)
+    name: API Go (vet, tests con PostgreSQL y smoke)
     runs-on: ubuntu-latest
     defaults:
       run:
-        working-directory: client
+        working-directory: api
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_test_password
+          POSTGRES_DB: copernico_ci_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d copernico_ci_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: api/go.sum
+      - run: go vet ./...
+      - run: go test -race -count=1 -v ./...
+        env:
+          TEST_DATABASE_URL: postgres://postgres:ci_test_password@127.0.0.1:5432/copernico_ci_test?sslmode=disable
+      - name: Build and smoke compiled binary
+        run: |
+          go build -o /tmp/copernico-api ./cmd/api
+          PORT=4099 NODE_ENV=test DATABASE_URL="postgres://postgres:ci_test_password@127.0.0.1:5432/copernico_ci_test?sslmode=disable" /tmp/copernico-api &
+          PID=$!
+          for i in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:4099/api/health/ready; then
+              kill -TERM "$PID"
+              wait "$PID"
+              exit 0
+            fi
+            sleep 0.5
+          done
+          kill -KILL "$PID" || true
+          exit 1
+      - name: Build production Docker image
+        run: docker compose -f ../docker-compose.yml config --quiet && docker build -t copernico-api:ci .
+
+  web:
+    name: Cliente Vue 3 (tests, vue-tsc y build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
-          package_json_file: client/package.json
+          package_json_file: web/package.json
       - uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
           cache: pnpm
-          cache-dependency-path: client/pnpm-lock.yaml
+          cache-dependency-path: web/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm run build
