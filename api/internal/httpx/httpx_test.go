@@ -5,9 +5,53 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
+
+type fakeRLBucket struct {
+	hits    int
+	resetAt time.Time
+}
+
+type fakeRLStore struct {
+	mu      sync.Mutex
+	buckets map[string]fakeRLBucket
+}
+
+func (f *fakeRLStore) Check(_ context.Context, key, ip string, window time.Duration, limit int, consume bool) (bool, int, int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	k := key + ":" + ip
+	b, ok := f.buckets[k]
+	if !ok || !now.Before(b.resetAt) {
+		b = fakeRLBucket{resetAt: now.Add(window)}
+	}
+	if b.hits >= limit {
+		return false, 0, 1, nil
+	}
+	if consume {
+		b.hits++
+	}
+	f.buckets[k] = b
+	return true, max(0, limit-b.hits), 0, nil
+}
+
+func (f *fakeRLStore) RecordFailure(_ context.Context, key, ip string, window time.Duration, limit int) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	now := time.Now()
+	k := key + ":" + ip
+	b, ok := f.buckets[k]
+	if !ok || !now.Before(b.resetAt) {
+		b = fakeRLBucket{resetAt: now.Add(window)}
+	}
+	b.hits = min(b.hits+1, limit+1)
+	f.buckets[k] = b
+	return nil
+}
 
 func TestClientIPTrustProxyRightToLeft(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
@@ -27,10 +71,8 @@ func TestClientIPTrustProxyRightToLeft(t *testing.T) {
 }
 
 func TestRateLimiterSkipSuccessful(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	rl := NewRateLimiter(ctx, time.Minute, 2, true, 0, "limitado")
+	store := &fakeRLStore{buckets: make(map[string]fakeRLBucket)}
+	rl := NewRateLimiter("signin", store, time.Minute, 2, true, 0, "limitado")
 	h := rl.Wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("ok") == "1" {
 			w.WriteHeader(http.StatusOK)

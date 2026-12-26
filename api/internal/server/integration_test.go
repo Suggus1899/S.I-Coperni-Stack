@@ -16,6 +16,7 @@ import (
 
 	"copernico-api/internal/config"
 	"copernico-api/internal/httpx"
+	pgplatform "copernico-api/internal/platform/pg"
 	"copernico-api/internal/platform/storage"
 	"copernico-api/internal/testutil"
 )
@@ -281,5 +282,117 @@ func TestFullAPIContractAndRegressions(t *testing.T) {
 	}
 	if r, _ := do(http.MethodGet, "/api/auth/profile", nil, ana.cookie); r.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected revoked session to return 401, got %d", r.StatusCode)
+	}
+}
+
+func TestPostgresRateLimitStore(t *testing.T) {
+	conn := testutil.OpenTestPostgres(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Two separate store instances simulate two API replicas sharing PostgreSQL.
+	storeA := pgplatform.NewRateLimitStore(ctx, conn.Pool, 0)
+	storeB := pgplatform.NewRateLimitStore(ctx, conn.Pool, 0)
+
+	rlA := httpx.NewRateLimiter("shared", storeA, time.Minute, 3, false, 0, "limitado")
+	rlB := httpx.NewRateLimiter("shared", storeB, time.Minute, 3, false, 0, "limitado")
+	okH := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	for i, h := range []http.Handler{rlA.Wrap(okH, false), rlA.Wrap(okH, false), rlB.Wrap(okH, false)} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.RemoteAddr = "203.0.113.10:1111"
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shared hit %d expected 200, got %d", i+1, rec.Code)
+		}
+	}
+	blocked := httptest.NewRecorder()
+	reqBlocked := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqBlocked.RemoteAddr = "203.0.113.10:2222"
+	rlA.Wrap(okH, false).ServeHTTP(blocked, reqBlocked)
+	if blocked.Code != http.StatusTooManyRequests || !strings.Contains(blocked.Body.String(), "RATE_LIMITED") {
+		t.Fatalf("expected 429 RATE_LIMITED across replicas, got %d %s", blocked.Code, blocked.Body.String())
+	}
+
+	// Concurrent burst: exactly 4 allowed out of 10.
+	burstRL := httpx.NewRateLimiter("burst", storeA, time.Minute, 4, false, 0, "limitado").Wrap(okH, false)
+	codes := make([]int, 10)
+	var wg sync.WaitGroup
+	for i := range codes {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+			req.RemoteAddr = "203.0.113.20:3333"
+			burstRL.ServeHTTP(rec, req)
+			codes[idx] = rec.Code
+		}(i)
+	}
+	wg.Wait()
+	allowed, denied := 0, 0
+	for _, c := range codes {
+		if c == http.StatusOK {
+			allowed++
+		} else if c == http.StatusTooManyRequests {
+			denied++
+		}
+	}
+	if allowed != 4 || denied != 6 {
+		t.Fatalf("expected 4 allowed and 6 denied in concurrent burst, got %v", codes)
+	}
+
+	// skipSuccessful: 200 responses never consume quota; 401 failures do.
+	loginH := httpx.NewRateLimiter("signin", storeB, time.Minute, 2, true, 0, "limitado").Wrap(
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Query().Get("ok") == "1" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+		}),
+		false,
+	)
+	for range 3 {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/signin?ok=1", nil)
+		req.RemoteAddr = "203.0.113.30:4444"
+		loginH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 not to consume quota, got %d", rec.Code)
+		}
+	}
+	for range 2 {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/api/auth/signin", nil)
+		req.RemoteAddr = "203.0.113.30:4444"
+		loginH.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 before limit, got %d", rec.Code)
+		}
+	}
+	rec429 := httptest.NewRecorder()
+	req429 := httptest.NewRequest(http.MethodPost, "/api/auth/signin", nil)
+	req429.RemoteAddr = "203.0.113.30:4444"
+	loginH.ServeHTTP(rec429, req429)
+	if rec429.Code != http.StatusTooManyRequests {
+		t.Fatalf("expected 429 after 2 failed logins, got %d", rec429.Code)
+	}
+
+	// Expired window resets counter and Cleanup deletes stale rows.
+	if _, err := conn.Pool.Exec(ctx, "UPDATE rate_limit_buckets SET reset_at = $1 WHERE bucket_key = 'shared'", time.Now().UTC().Add(-time.Second)); err != nil {
+		t.Fatalf("expire bucket: %v", err)
+	}
+	deleted, err := storeA.Cleanup(ctx)
+	if err != nil || deleted != 1 {
+		t.Fatalf("expected Cleanup to delete 1 expired bucket, got %d err=%v", deleted, err)
+	}
+	recAfter := httptest.NewRecorder()
+	reqAfter := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	reqAfter.RemoteAddr = "203.0.113.10:5555"
+	rlA.Wrap(okH, false).ServeHTTP(recAfter, reqAfter)
+	if recAfter.Code != http.StatusOK {
+		t.Fatalf("expected 200 after window reset, got %d", recAfter.Code)
 	}
 }

@@ -28,11 +28,12 @@ func New(ctx context.Context, cfg config.Config, conn *pgplatform.Connection, st
 		IsProduction: cfg.IsProduction,
 	}
 
-	globalRL := httpx.NewRateLimiter(ctx, 15*time.Minute, 1000, false, cfg.TrustProxy, "Demasiadas peticiones. Inténtalo más tarde.")
+	rlStore := pgplatform.NewRateLimitStore(ctx, conn.Pool, 5*time.Minute)
+	globalRL := httpx.NewRateLimiter("global", rlStore, 15*time.Minute, 1000, false, cfg.TrustProxy, "Demasiadas peticiones. Inténtalo más tarde.")
 	limiters := auth.Limiters{
-		Signin:    httpx.NewRateLimiter(ctx, 15*time.Minute, 20, true, cfg.TrustProxy, "Demasiados intentos de inicio de sesión. Inténtalo de nuevo más tarde."),
-		Signup:    httpx.NewRateLimiter(ctx, time.Hour, 10, false, cfg.TrustProxy, "Demasiados registros desde esta dirección. Inténtalo más tarde."),
-		Sensitive: httpx.NewRateLimiter(ctx, 15*time.Minute, 10, false, cfg.TrustProxy, "Demasiadas solicitudes de cambio sensible. Inténtalo más tarde."),
+		Signin:    httpx.NewRateLimiter("signin", rlStore, 15*time.Minute, 20, true, cfg.TrustProxy, "Demasiados intentos de inicio de sesión. Inténtalo de nuevo más tarde."),
+		Signup:    httpx.NewRateLimiter("signup", rlStore, time.Hour, 10, false, cfg.TrustProxy, "Demasiados registros desde esta dirección. Inténtalo más tarde."),
+		Sensitive: httpx.NewRateLimiter("sensitive", rlStore, 15*time.Minute, 10, false, cfg.TrustProxy, "Demasiadas solicitudes de cambio sensible. Inténtalo más tarde."),
 	}
 
 	usersH := users.NewHandler(conn.Pool, store, cfg.IsProduction)

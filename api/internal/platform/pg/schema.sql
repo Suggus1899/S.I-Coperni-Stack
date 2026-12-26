@@ -222,3 +222,12 @@ CREATE TABLE IF NOT EXISTS notes (
 CREATE INDEX IF NOT EXISTS idx_notes_user_created ON notes (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_notes_tags_gin ON notes USING gin (tags);
 CREATE INDEX IF NOT EXISTS idx_notes_shared_gin ON notes USING gin (shared_with);
+
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+  bucket_key TEXT NOT NULL,
+  ip TEXT NOT NULL,
+  hits INTEGER NOT NULL,
+  reset_at TIMESTAMPTZ NOT NULL,
+  PRIMARY KEY (bucket_key, ip)
+);
+CREATE INDEX IF NOT EXISTS idx_rate_limit_buckets_reset_at ON rate_limit_buckets (reset_at);

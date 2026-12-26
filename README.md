@@ -116,7 +116,6 @@ DATABASE_URL="postgres://postgres:tu_clave@127.0.0.1:5432/copernico_demo?sslmode
 - Endpoints HTTP de `/api/materials` y `/api/progress` (no tenían UI en la versión anterior; `videoprogress` sí mantiene la actualización interna de `ProgressTracking`).
 - Módulos experimentales no montados (`assignment`, `report`, `availability`, `course` CRUD).
 - Recuperación de contraseña por correo y editor visual de cursos.
-- Rate limiters en memoria: mantener 1 instancia de la API hasta moverlos a un almacén compartido.
 
 ## Licencia
 Apache License 2.0 — ver [LICENSE](LICENSE).
